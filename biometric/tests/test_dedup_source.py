@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase
 
 from biometric.apps import BiometricConfig
@@ -76,6 +77,18 @@ class TestScan(_DedupSourceTestCase):
         candidates = list(source.scan(None))
 
         self.assertEqual(candidates, [])
+
+    def test_a_modality_without_a_threshold_refuses_to_match(self):
+        self._make_template("a-subject", [1.0, 0.0])
+        self._make_template("b-subject", [0.0, 1.0])
+        for thresholds in ({}, {"fingerprint": 0.5}, {"face": None}, {"face": "0.9"}, {"face": True}):
+            with self.subTest(thresholds=thresholds):
+                BiometricConfig.dedup_threshold = thresholds
+                with self.assertRaises(ImproperlyConfigured) as raised:
+                    list(BiometricCandidateSource(modality="face").scan(None))
+                self.assertEqual(str(raised.exception),
+                                 "biometric: dedup_threshold has no number for the modality 'face'; "
+                                 "its candidate source matches nothing until one is configured")
 
     def test_pair_is_ordered_with_order_pair(self):
         self._make_template("zzz", [1.0, 0.0])

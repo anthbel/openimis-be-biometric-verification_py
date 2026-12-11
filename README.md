@@ -410,6 +410,18 @@ This app registers a `BiometricCandidateSource` (kind `"biometric"`) with
 active templates for one modality, runs `identify()` against the rest of the
 gallery, and yields a candidate per match at or above `DEDUP_THRESHOLD`.
 
+- The registered source scans the `face` modality only. No fingerprint source
+  is registered: with the default `device_reported` provider, fingerprint
+  templates are stored as the device sends them and the server never compares
+  them (its `match()` raises `NotImplementedError`), so fingerprints take no
+  part in deduplication.
+- A modality whose `DEDUP_THRESHOLD` entry is missing or not a number is
+  refused: `scan()` raises `ImproperlyConfigured` naming the modality before
+  any match. The deduplication module logs that source's scan as failed
+  (`run_scan` returns it under `failed`) and keeps its cursor, so templates
+  enrolled since its last completed scan stay uncovered until a threshold is
+  configured.
+
 ---
 
 ## `biometric_pgvector` — pgvector ANN index (optional)

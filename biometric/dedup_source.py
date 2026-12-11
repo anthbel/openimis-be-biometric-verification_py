@@ -10,6 +10,7 @@ apps.py never registers it anywhere in that case (there is no registry).
 
 import logging
 
+from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Q
 
 logger = logging.getLogger(__name__)
@@ -61,7 +62,9 @@ class BiometricCandidateSource(CandidateSource):
     """
     Scans active templates for one modality, ranks each against the rest of
     the gallery, and yields a Candidate per match at or above
-    DEDUP_THRESHOLD[modality]. watermark() advances on (date_updated, id).
+    DEDUP_THRESHOLD[modality]; a modality without a numeric threshold there
+    raises ImproperlyConfigured before any match. watermark() advances on
+    (date_updated, id).
     On the numpy and template paths the gallery is read and decrypted once per
     scan (services.Gallery); on the pgvector path each probe runs identify().
     Templates recorded under another preprocessing than the modality's
@@ -75,12 +78,17 @@ class BiometricCandidateSource(CandidateSource):
 
     def scan(self, since: "Optional[Watermark]" = None):
         from . import crypto
-        from .apps import BiometricConfig
+        from .apps import BiometricConfig, _is_number
         from .registry import ProviderRegistry
         from .services import Gallery, comparable_preprocessing, identify, log_preprocessing_skips
 
         BiometricConfig.refresh_config()
-        threshold = BiometricConfig.dedup_threshold.get(self.modality, 0.0)
+        thresholds = BiometricConfig.dedup_threshold
+        threshold = thresholds.get(self.modality) if isinstance(thresholds, dict) else None
+        if not _is_number(threshold):
+            raise ImproperlyConfigured(
+                f"biometric: dedup_threshold has no number for the modality {self.modality!r}; "
+                "its candidate source matches nothing until one is configured")
         provider = None
         gallery = None
 

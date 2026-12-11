@@ -312,6 +312,8 @@ snapshot did not read (a template committed after the previous scan started, wha
 `date_updated`), ranks each against the gallery with
 its own subject excluded (top 5), and yields a `Candidate(kind="biometric", score, evidence={"modality", "provider",
 "model_name", "template_a", "template_b"})` per match at or above `DEDUP_THRESHOLD[modality]`.
+A modality without a numeric `DEDUP_THRESHOLD` entry raises `ImproperlyConfigured`, naming the modality,
+before any match.
 A watermark without a snapshot probes every active template.
 Pairs are ordered with `order_pair`. `watermark()` returns the newest `(date_updated, id)` seen,
 with the `ReadSnapshot` of the active templates of the modality taken first (when the
