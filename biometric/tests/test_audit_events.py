@@ -44,6 +44,7 @@ from biometric.services import (
     UnknownRiskProfileError,
     consolidate,
     enrol,
+    erase_subject,
     identify,
     purge,
     record_impersonation_suspected,
@@ -454,6 +455,28 @@ class TestConsolidateTemplatesOfPurgeEvents(_AuditServiceTestCase):
             self.assertEqual(event.actor, "retention")
             self.assertEqual(event.payload, {"erasure_id": str(tombstone.id), "reason": "retention", "erased": {"face": 1}})
         self.assertTrue(verify_chain().ok)
+
+    def test_erase_subject_records_who_erased_which_subject(self):
+        for sample in (b"photo-1", b"photo-2"):
+            enrol(SUBJECT_MODEL, "s1", "face", sample, actor="agent")
+
+        tombstone = erase_subject(SUBJECT_MODEL, "s1", reason="consent_withdrawn", actor="officer-1")
+        erase_subject(SUBJECT_MODEL, "s1", reason="consent_withdrawn", actor="officer-1")
+
+        [event] = _events(ACTION_PURGE)
+        self.assertEqual((event.actor, event.subject_model, event.subject_id), ("officer-1", SUBJECT_MODEL, "s1"))
+        self.assertIsNotNone(event.created_at)
+        self.assertEqual(event.payload, {
+            "erasure_id": str(tombstone.id), "reason": "consent_withdrawn", "erased": {"face": 2}})
+        self.assertTrue(verify_chain().ok)
+
+    def test_the_templates_stay_when_the_erasure_event_is_not_written(self):
+        enrol(SUBJECT_MODEL, "s1", "face", b"photo", actor="agent")
+        with patch("biometric.audit_chain.record_event", side_effect=RuntimeError("chain")):
+            with self.assertRaises(RuntimeError):
+                erase_subject(SUBJECT_MODEL, "s1", reason="consent_withdrawn", actor="officer-1")
+        self.assertTrue(BiometricTemplate.objects.filter(subject_id="s1").exists())
+        self.assertFalse(BiometricErasure.objects.exists())
 
 
 class TestDefaultUnchanged(_MultimodalServiceTestCase):

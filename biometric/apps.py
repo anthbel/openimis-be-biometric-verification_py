@@ -146,8 +146,11 @@ def _is_number(value):
 def config_errors(cfg) -> list:
     """
     The deduplication settings of cfg that cannot be used, one message per
-    problem. Messages name the key and the modality, never a configured value.
+    problem. Messages name the key and the modality, never a configured value
+    other than the device_reported provider.
     """
+    from .providers.device_reported import DeviceReportedMatcher
+
     errors = []
     thresholds = cfg.get("dedup_threshold")
     if not isinstance(thresholds, dict):
@@ -169,6 +172,10 @@ def config_errors(cfg) -> list:
             errors.append(f"dedup_modalities entry {modality!r} is not a key of modalities")
         if not _is_number(thresholds.get(modality)):
             errors.append(f"dedup_modalities entry {modality!r} has no numeric dedup_threshold entry")
+        entry = modalities.get(modality)
+        if isinstance(entry, dict) and entry.get("provider") == DeviceReportedMatcher.provider_name:
+            errors.append(f"dedup_modalities entry {modality!r} has the provider "
+                          f"{DeviceReportedMatcher.provider_name!r}, which does not match on the server")
     return errors
 
 

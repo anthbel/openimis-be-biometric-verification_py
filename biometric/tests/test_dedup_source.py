@@ -8,15 +8,21 @@ it's installed side-by-side — see dedup_source.py's try/except).
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest import mock, skipUnless
 
 from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase
 
-from biometric.apps import BiometricConfig
+from biometric.apps import DEFAULT_CFG, BiometricConfig
 from biometric.dedup_source import BiometricCandidateSource, Watermark, order_pair
 from biometric.models import BiometricTemplate
 from biometric.providers.fake import FakeEmbeddingProvider
 from biometric.registry import ProviderRegistry
+
+try:
+    from deduplication import sources as deduplication_sources
+except ImportError:
+    deduplication_sources = None
 
 SUBJECT_MODEL = "individual.Individual"
 
@@ -121,6 +127,27 @@ class TestScan(_DedupSourceTestCase):
         )
         source = BiometricCandidateSource(modality="face")
         self.assertEqual(list(source.scan(None)), [])
+
+
+@skipUnless(deduplication_sources, "the deduplication module is not installed")
+class TestRegisteredSources(_DedupSourceTestCase):
+    """Only the face gallery is scanned for duplicates (README, Deduplication seam)."""
+
+    @staticmethod
+    def _registered():
+        return [source.modality for source in deduplication_sources.sources()
+                if isinstance(source, BiometricCandidateSource)]
+
+    def test_no_fingerprint_source_is_registered_with_the_default_provider(self):
+        self.assertEqual(DEFAULT_CFG["modalities"]["fingerprint"]["provider"], "device_reported")
+        self.assertEqual(self._registered(), ["face"])
+
+    def test_registering_adds_the_face_source_only_whatever_the_configured_modalities(self):
+        with mock.patch.object(deduplication_sources, "_REGISTRY", []), \
+                mock.patch.object(BiometricConfig, "modalities", DEFAULT_CFG["modalities"]), \
+                mock.patch.object(BiometricConfig, "dedup_modalities", ["face", "fingerprint"]):
+            BiometricConfig._register_candidate_source()
+            self.assertEqual(self._registered(), ["face"])
 
 
 class TestWatermark(_DedupSourceTestCase):

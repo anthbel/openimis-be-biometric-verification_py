@@ -6,6 +6,7 @@ providers registered per test — no ML model is ever loaded.
 import io
 from datetime import timedelta
 from unittest import skipUnless
+from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 from django.db import IntegrityError, transaction
@@ -33,6 +34,7 @@ from biometric.services import (
     UnknownRiskProfileError,
     consolidate,
     enrol,
+    erase_subject,
     fuse,
     identify,
     purge,
@@ -266,8 +268,6 @@ class TestIdentify(_MultimodalServiceTestCase):
         # holds both where biometric_pgvector is absent and where it is
         # actually installed (the pgvector test run — see biometric_pgvector's
         # own tests for the "installed" behaviour).
-        from unittest.mock import patch
-
         from django.apps import apps as django_apps
         from django.core.exceptions import ImproperlyConfigured
 
@@ -510,8 +510,6 @@ class TestVerifyRiskProfile(_MultimodalServiceTestCase):
         self.assertEqual(row.risk_profile, "fingerprint_floor")
 
     def test_unknown_profile_raises_writes_no_row_and_never_extracts(self):
-        from unittest.mock import patch
-
         with patch.object(FakeEmbeddingProvider, "extract") as extract:
             with self.assertRaises(UnknownRiskProfileError):
                 verify(SUBJECT_MODEL, "s1", "face", sample=b"probe", actor="tester", risk_profile="nope")
@@ -773,6 +771,68 @@ class TestPurge(_MultimodalServiceTestCase):
             BiometricErasure.objects.filter(subject_id__in=["s1", "s2"]).values_list("reason", flat=True)
         )
         self.assertEqual(reasons, {"retention", "ACTIVE_AGE"})
+
+
+class TestEraseSubject(_MultimodalServiceTestCase):
+    """erase_subject() removes every template of one subject, superseded ones included."""
+
+    def _held(self, subject_id, subject_model=SUBJECT_MODEL):
+        return BiometricTemplate.objects.filter(subject_model=subject_model, subject_id=subject_id).count()
+
+    def _enrol_history(self, subject_id):
+        for modality, sample in (("face", b"photo-1"), ("face", b"photo-2"), ("fingerprint", b"print")):
+            enrol(SUBJECT_MODEL, subject_id, modality, sample, actor="agent")
+
+    def test_erases_active_and_superseded_templates_of_every_modality(self):
+        self._enrol_history("s1")
+        self._enrol_history("s2")
+        self.assertEqual(self._held("s1"), 3)
+
+        tombstone = erase_subject(SUBJECT_MODEL, "s1", reason="consent_withdrawn", actor="officer-1")
+
+        self.assertEqual((self._held("s1"), self._held("s2")), (0, 3))
+        self.assertEqual(
+            (tombstone.subject_model, tombstone.subject_id, tombstone.reason, tombstone.erased_by, tombstone.erased),
+            (SUBJECT_MODEL, "s1", "consent_withdrawn", "officer-1", {"face": 2, "fingerprint": 1}),
+        )
+        self.assertEqual(sorted(tombstone.modalities), ["face", "fingerprint"])
+        self.assertIsNotNone(tombstone.erased_at)
+
+    def test_erasing_again_removes_nothing_and_writes_no_tombstone(self):
+        self._enrol_history("s1")
+        erase_subject(SUBJECT_MODEL, "s1", reason="consent_withdrawn", actor="officer-1")
+
+        self.assertIsNone(erase_subject(SUBJECT_MODEL, "s1", reason="consent_withdrawn", actor="officer-1"))
+        self.assertEqual(BiometricErasure.objects.filter(subject_id="s1").count(), 1)
+
+    def test_a_subject_of_another_model_with_the_same_id_keeps_its_templates(self):
+        self._enrol_history("s1")
+        enrol("other.Model", "s1", "face", b"photo", actor="agent")
+
+        erase_subject(SUBJECT_MODEL, "s1", reason="consent_withdrawn", actor="officer-1")
+
+        self.assertEqual(self._held("s1", "other.Model"), 1)
+
+    def test_the_subject_model_defaults_to_the_configured_one(self):
+        self._enrol_history("s1")
+        with patch.object(BiometricConfig, "subject_model", SUBJECT_MODEL):
+            self.assertIsNotNone(erase_subject(subject_id="s1", reason="consent_withdrawn", actor="officer-1"))
+        self.assertEqual(self._held("s1"), 0)
+
+    def test_the_templates_stay_when_the_tombstone_is_not_written(self):
+        self._enrol_history("s1")
+        with patch.object(BiometricErasure.objects, "create", side_effect=IntegrityError("refused")):
+            with self.assertRaises(IntegrityError):
+                erase_subject(SUBJECT_MODEL, "s1", reason="consent_withdrawn", actor="officer-1")
+        self.assertEqual(self._held("s1"), 3)
+
+    def test_needs_a_subject_a_reason_and_an_actor(self):
+        self._enrol_history("s1")
+        for subject_id, reason, actor in ((None, "r", "a"), ("", "r", "a"), ("s1", "", "a"), ("s1", "r", "")):
+            with self.subTest(subject_id=subject_id, reason=reason, actor=actor):
+                with self.assertRaises(TypeError):
+                    erase_subject(SUBJECT_MODEL, subject_id, reason=reason, actor=actor)
+        self.assertEqual(self._held("s1"), 3)
 
 
 class TestTemplatesOf(_MultimodalServiceTestCase):
