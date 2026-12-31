@@ -1146,6 +1146,37 @@ def _erase(stale, *, reason, actor):
     return tombstones[-1]
 
 
+def erase_subject(subject_model=None, subject_id=None, *, reason, actor):
+    """
+    Erase every template of one subject, superseded ones included, whatever the
+    modality, provider or position. The deletion, the BiometricErasure tombstone
+    (subject, erased_by, erased_at, reason, counts per modality) and, with audit
+    enabled, a template.purge event share one transaction.
+
+    Returns the tombstone, or None when the subject has no template: calling it
+    again changes nothing. Consents are left as they are: a caller that erases
+    after a withdrawal records the refusal first, so that no enrolment follows.
+
+    subject_model defaults to BIOMETRIC["SUBJECT_MODEL"] when omitted (§6.3).
+    """
+    from django.db import transaction
+
+    from .apps import BiometricConfig
+    from .models import BiometricTemplate
+
+    if not subject_id or not reason or not actor:
+        raise TypeError("erase_subject() requires subject_id, reason and actor.")
+
+    subject_model = canonical_subject_model(subject_model or BiometricConfig.subject_model)
+    with transaction.atomic():
+        held = list(
+            BiometricTemplate.objects.select_for_update().filter(
+                subject_model=subject_model, subject_id=str(subject_id),
+            ).order_by("id").only("id", "subject_model", "subject_id", "modality")
+        )
+        return _erase(held, reason=reason, actor=actor)
+
+
 def current_retention_policy():
     """The BiometricRetentionPolicy row purge() applies, or None when there is none."""
     from .models import BiometricRetentionPolicy

@@ -183,7 +183,8 @@ configuration when it differs from the one in use, so a changed `DEDUP_THRESHOLD
 next scan. A validator registered with `core.module_config_registry` refuses a module
 configuration (`ValidationError`, naming the key) whose effective `DEDUP_THRESHOLD` holds a
 non-numeric value (booleans included), or whose `DEDUP_MODALITIES` holds a modality outside
-`MODALITIES` or without a numeric `DEDUP_THRESHOLD` entry. A stored row failing those checks is
+`MODALITIES`, without a numeric `DEDUP_THRESHOLD` entry or with the provider `device_reported`,
+which does not match on the server. A stored row failing those checks is
 logged by key, never with its values, and the configuration in use stays.
 
 ### 3.3 Models — new migrations only (`0005_…` onward); existing tables untouched
@@ -303,6 +304,14 @@ Writes an access log entry. Bound to `deduplication.subject_merged`.
 purge(now=None, *, actor="retention") -> BiometricErasure | None
 ```
 Management command `biometric_purge`. Acts only when the policy has both fields set.
+
+```python
+erase_subject(subject_model=None, subject_id=None, *, reason, actor) -> BiometricErasure | None
+```
+Deletes every template of the subject, active and superseded, in one transaction with its
+tombstone (and its `template.purge` event with audit on); the rows are locked in id order first.
+`None` when the subject has no template. `TypeError` without a subject id, a reason or an actor.
+It reads no retention policy and changes no consent.
 
 ### 3.5 Candidate source — `dedup_source.py`
 
@@ -1038,7 +1047,7 @@ on `BiometricVerification`.
 | `impersonation.suspected` | `verify()` through `record_impersonation_suspected()` | claimed subject | `verification_id`, `matched_subject_model`, `matched_subject_id`, `matched_template_id`, `matched_score`, `claimed_score`, `threshold`, `margin` |
 | `identify` | `identify(actor=...)` only | none | `top_k`, `scope`, `exclude_subject`, `probe` (`sample` / `vector` / `template`), `matches` [{`subject_model`, `subject_id`, `template_id`, `score`}] |
 | `template.consolidate` | `consolidate()`, only when templates moved | kept subject | `retired_id`, `counts`, `template_ids` |
-| `template.purge` | `purge()`, one per tombstone | erased subject | `erasure_id`, `reason`, `erased` |
+| `template.purge` | `purge()` and `erase_subject()`, one per tombstone | erased subject | `erasure_id`, `reason`, `erased` |
 | `template.read` | `templates_of()` | read subject | `purpose`, `template_ids`, `modality` |
 | `template.list` | `biometricTemplates` resolver | listed subject | `template_ids` |
 | `alert.acknowledge` / `alert.resolve` | triage services | the alert's subject | `alert_id`, `rule_kind`, `note` |
@@ -1066,7 +1075,7 @@ writes nothing and consumes no sequence.
   fires after commit as in §6.9.
 - `consolidate()`: inside its existing transaction.
 - `templates_of()`: the access log and the event.
-- `_erase()` (called by `purge()`): the delete, the tombstones, then one event per tombstone.
+- `_erase()` (called by `purge()` and `erase_subject()`): the delete, the tombstones, then one event per tombstone.
 
 The impersonation probe and `BiometricCandidateSource.scan` call `identify()` without an actor and
 record nothing.

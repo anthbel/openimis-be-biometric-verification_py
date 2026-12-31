@@ -173,6 +173,26 @@ class TestModuleConfigurationValidator(ConfigSnapshotMixin, TestCase):
             "dedup_modalities entry 'iris' is not a key of modalities",
         )
 
+    def test_a_dedup_modality_matched_on_the_device_is_refused(self):
+        for modality, modalities in (
+            ("fingerprint", {}),
+            ("face", {"modalities": {"face": {"provider": "device_reported", "threshold": 0.5}}}),
+        ):
+            with self.subTest(modality):
+                self._assert_refused(
+                    {"dedup_threshold": {modality: 48}, "dedup_modalities": [modality], **modalities},
+                    f"dedup_modalities entry {modality!r} has the provider 'device_reported', "
+                    "which does not match on the server",
+                )
+
+    def test_a_dedup_modality_with_a_provider_that_matches_on_the_server_is_stored(self):
+        self._store({
+            "modalities": {**FAKE_FACE, "fingerprint": {"provider": "server_matcher", "threshold": 48}},
+            "dedup_threshold": {"face": 0.62, "fingerprint": 48}, "dedup_modalities": ["face", "fingerprint"],
+        })
+
+        self.assertEqual(self._stored_rows().count(), 1)
+
     def test_the_message_never_quotes_the_template_key(self):
         secret = "SENTINEL-TEMPLATE-KEY"
 

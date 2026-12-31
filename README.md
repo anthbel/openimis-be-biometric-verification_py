@@ -36,8 +36,8 @@ device-reported matching covers modalities matched on a tablet SDK
 - Deduplication candidate source, registered with `deduplication.sources`
   when that module is installed
 - At-rest encryption of vectors/templates (Fernet) when `TEMPLATE_KEY` is set
-- Retention/purge, with an audit trail (`BiometricAccessLog`) and tombstones
-  (`BiometricErasure`) on erasure
+- Retention/purge and erasure of one subject, with an audit trail
+  (`BiometricAccessLog`) and tombstones (`BiometricErasure`) on erasure
 - Optional hash-chained audit events with alert rules (off by default)
 
 ### Quick start
@@ -121,8 +121,9 @@ logged by key, never with its values, and the configuration in use stays.
 refuses a `biometric` module configuration (`ValidationError`, naming the key)
 whose effective configuration has a `DEDUP_THRESHOLD` value that is not a
 number (booleans included), a `DEDUP_MODALITIES` entry that is not a key of
-`MODALITIES`, or a `DEDUP_MODALITIES` entry without a numeric
-`DEDUP_THRESHOLD` entry.
+`MODALITIES`, a `DEDUP_MODALITIES` entry without a numeric
+`DEDUP_THRESHOLD` entry, or a `DEDUP_MODALITIES` entry whose provider is
+`device_reported`, which does not match on the server.
 
 **Template key.** `TEMPLATE_KEY` comes from the first non-blank value of
 `settings.BIOMETRIC`, the module configuration and the `BIOMETRIC_TEMPLATE_KEY`
@@ -223,8 +224,8 @@ reports foreign subjects scoring at or above the probe threshold. The 1:1
 ### Audit chain and alerts
 
 Off by default. With it on, enrolment, verification, identification by a
-named user, template reads and listings, consolidation, purge and alert
-triage each append a `BiometricAuditEvent` to a hash chain, and three alert
+named user, template reads and listings, consolidation, purge, erasure and
+alert triage each append a `BiometricAuditEvent` to a hash chain, and three alert
 rules watch the chain.
 
 ```python
@@ -294,9 +295,13 @@ database and the application. There is no timestamp authority. Changing
 - `providers.deepface_provider.DeepFaceProvider` — `EmbeddingProvider` for
   `modality="face"` (registered under `("face", "deepface")`), similarity scale,
   default threshold 0.32.
-- `providers.device_reported.DeviceReportedMatcher` — stores a device-supplied
-  template as given; matching happens on the device, not the server. Registered
-  for every documented modality out of the box.
+- `providers.device_reported.DeviceReportedMatcher` — the default provider of
+  `fingerprint`. It stores a device-supplied template as given; matching happens
+  on the device. **Fingerprints captured with it are stored and never matched on
+  the server**: `match()` raises `NotImplementedError`, so they take no part in
+  duplicate detection, in `identify()` or in a server-side `verify()`; only the
+  score the device reports is checked against the threshold. Registered for every
+  documented modality out of the box.
 - `providers.fake.FakeEmbeddingProvider` / `FakeMatcherProvider` — deterministic,
   test-only providers (no ML model loaded).
 
@@ -345,6 +350,15 @@ provider_class)`; resolve the one configured for a modality with
   `purge_enabled`), then still-active templates past
   `active_template_retention_days` (when `purge_active_enabled`), tombstoned
   with `reason="ACTIVE_AGE"`. Run via the `biometric_purge` management command.
+- `erase_subject(subject_model=None, subject_id=None, *, reason, actor)` —
+  erases every template of one subject, superseded ones included, whatever the
+  modality, provider or position. The deletion, the `BiometricErasure` tombstone
+  (subject, `erased_by`, `erased_at`, `reason` of at most 32 characters, counts
+  per modality) and, with audit on, a `template.purge` event share one
+  transaction. Returns the tombstone, or `None` when the subject has no
+  template: calling it again changes nothing. Consents are left as they are: a
+  caller erasing after a withdrawal records the refusal first, so that no
+  enrolment follows.
 
 ### GraphQL
 
